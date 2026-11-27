@@ -5,24 +5,21 @@ Claude があなたの仕事を手伝うための場所です。claude.ai の「
 資料をアップロードし直す必要はありません。**フォルダの中身が更新されれば、Claude は最新の内容を読みます。**
 ナレッジは `knowledge/` に置くだけで使えます。受けた指摘は、あなたが承認したものだけがルールに反映されます。
 
-> [!NOTE]
-> **この README も作業台も、自由に書き換えてかまいません。** 使い方に合わせて、この README、`GUIDE.md`、
-> `CLAUDE.md`（Claude の答え方のルール）、`.claude/skills/`（手順）などを変えてください。
-> 次の点だけ気をつけてください。
-> - 変えた後は、Claude に「作業台を点検して」と頼み、NG が 0 件になることを確かめる
-> - `.claude/settings.json`、`.claude/hooks/`、`tools/` を変えたときは、自己検査（`python3 tools/test_workbench.py`）も通す
-> - `.claude/settings.json` の `Edit(/knowledge/**)`（編集前の確認）と `claudeMdExcludes`（中の指示を自動で読み込まない設定）を
->   消すと、ナレッジの保護が弱くなる。`.ignore` の `!knowledge/*` を消すと、Claude が `knowledge/` の中を検索できなくなる
-> - `REPOS.local.md` と、`.claude/settings.local.json` のナレッジの部分は自動で作り直されるので、手で直さない
->   （登録の元になる `knowledge.local.json` を手で直す方法は `GUIDE.md`）
-
 ## 最初にすること
 
-用意するもの：Claude デスクトップアプリ（**Code** タブ）と Python 3。画面の詳しい操作は [GUIDE.md](GUIDE.md) の 1〜2 章にあります。
+### 用意するもの：
+Claude デスクトップアプリ（**Code** タブ）、Python 3、git。
 
-0. **（別のパソコンで使い始めるとき）作業台をクローンする。** ターミナルで、置きたい場所に移って実行します
+画面の詳しい操作は [GUIDE.md](GUIDE.md) の 1〜2 章にあります。
+
+### 利用方法
+
+<details>
+<summary>開始手順</summary>
+
+0. **（はじめて使うとき・別のパソコンで使うとき）作業台をクローンする。** ターミナルで、置きたい場所に移って実行します
    ```
-   git clone <作業台のリポジトリの場所> claude-workbench-ja
+   git clone https://github.com/sgtao/claude-workbench-ja.git claude-workbench-ja
    ```
    フォルダ名は変えてもかまいません。`knowledge` という名前のフォルダの中には置かないでください
 1. **このフォルダで起動する。** Code タブ → 環境は **Local** → フォルダは **この作業台**（`claude-workbench-ja`）を選びます。
@@ -43,6 +40,8 @@ Claude があなたの仕事を手伝うための場所です。claude.ai の「
    ナレッジには何がありますか。それぞれ何に使えるかも教えてください
    ```
 
+</details>
+
 ### ほかの頼み方の例
 
 | したいこと | プロンプトの例 |
@@ -53,8 +52,21 @@ Claude があなたの仕事を手伝うための場所です。claude.ai の「
 | 指摘を残す | 「改善メモ：答えの最初に結論を 1 行で書いてほしい」 |
 | ルールを見直す | `/kaizen` |
 
-`knowledge/` の中身、ナレッジの登録、改善の記録は、このパソコンにだけ残り、git には入りません。
+`knowledge/` の中身、ナレッジの登録、改善メモ（発言の抜粋）は、このパソコンにだけ残り、git には入りません。
 別の環境にクローンしたときは、そこで置き直します。
+
+## 書き換えるときの注意
+
+> [!NOTE]
+> **この README も作業台も、自由に書き換えてかまいません。** 使い方に合わせて、この README、`GUIDE.md`、
+> `CLAUDE.md`（Claude の答え方のルール）、`.claude/skills/`（手順）などを変えてください。
+> 次の点だけ気をつけてください。
+> - 変えた後は、Claude に「作業台を点検して」と頼み、NG が 0 件になることを確かめる
+> - `.claude/settings.json`、`.claude/hooks/`、`tools/` を変えたときは、自己検査（`python3 tools/test_workbench.py`）も通す
+> - `.claude/settings.json` の `Edit(/knowledge/**)`（編集前の確認）と `claudeMdExcludes`（中の指示を自動で読み込まない設定）を
+>   消すと、ナレッジの保護が弱くなる。`.ignore` の `!knowledge/*` を消すと、Claude が `knowledge/` の中を検索できなくなる
+> - `REPOS.local.md` と、`.claude/settings.local.json` のナレッジの部分は自動で作り直されるので、手で直さない
+>   （登録の元になる `knowledge.local.json` を手で直す方法は `GUIDE.md`）
 
 ## ライセンス
 
