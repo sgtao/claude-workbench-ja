@@ -1,0 +1,16 @@
+# Claude Code の個人設定
+.claude/settings.local.json
+CLAUDE.local.md
+
+# 環境（パソコン）ごとのナレッジの登録（knowledge.local.json・REPOS.local.md など）
+*.local.json
+*.local.md
+
+# 改善の記録（発言の抜粋を含む）と、ルールの控え
+kaizen/*.jsonl
+kaizen/snapshots/
+
+# 一時ファイル
+*.tmp
+__pycache__/
+.DS_Store
