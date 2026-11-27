@@ -1,0 +1,3 @@
+# Claude の検索（ripgrep）向けの設定。
+# knowledge/ の中身は git には入れないが（.gitignore）、検索の対象にする。この行を消すと検索で見つからなくなる。
+!knowledge/*

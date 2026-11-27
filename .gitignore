@@ -6,6 +6,10 @@ CLAUDE.local.md
 *.local.json
 *.local.md
 
+# knowledge/ に置いたもの（環境ごと。説明の README.md だけを git に入れる）
+knowledge/*
+!knowledge/README.md
+
 # 改善の記録（発言の抜粋を含む）と、ルールの控え
 kaizen/*.jsonl
 kaizen/snapshots/

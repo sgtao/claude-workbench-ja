@@ -19,7 +19,12 @@ from pathlib import Path
 HOOK_FILES = ["session_start.py", "capture_feedback.py", "session_end.py"]
 MAX_CLAUDE_MD_LINES = 120
 IMPORT_LINE = "@REPOS.local.md"
-GITIGNORE_NEEDED = ["kaizen/*.jsonl", "kaizen/snapshots/", "*.local.json", "*.local.md"]
+GITIGNORE_NEEDED = ["kaizen/*.jsonl", "kaizen/snapshots/", "*.local.json", "*.local.md",
+                    "knowledge/*", "!knowledge/README.md"]
+# knowledge/ の中の保護（共有の settings.json に置く）
+KNOWLEDGE_EDIT_RULE = "Edit(/knowledge/**)"
+KNOWLEDGE_EXCLUDES = ["**/knowledge/**/CLAUDE.md", "**/knowledge/**/CLAUDE.local.md", "**/knowledge/**/.claude/**"]
+SEARCH_LINE = "!knowledge/*"  # .ignore の行。ないと knowledge/ の中身が検索から外れる
 RESTORE_HINT = ("/kaizen の直後なら `python3 tools/kaizen.py restore <控えの名前> --only rules` で戻す。"
                 "それ以外は Claude に「git で、このファイルだけを最後のコミットの状態に戻して」と頼む"
                 "（コミットしていない変更は消えるので、戻す前に何が消えるかを示してもらう）")
@@ -74,8 +79,14 @@ def perms_of(r: Report, data, label: str) -> dict:
     return perms
 
 
-def same_place(a: str, b: str) -> bool:
-    pa, pb = os.path.expanduser(a), os.path.expanduser(b)
+def location(root: Path, p: str) -> str:
+    """登録の場所を実際のパスにする。相対の場所（knowledge/…）は作業台からの相対。"""
+    q = Path(os.path.expanduser(p))
+    return str(q if q.is_absolute() else root / q)
+
+
+def same_place(root: Path, a: str, b: str) -> bool:
+    pa, pb = location(root, a), location(root, b)
     try:
         return os.path.samefile(pa, pb)
     except OSError:
@@ -120,8 +131,44 @@ def check_code(r: Report, root: Path) -> None:
         r.bad(f"共通部品の確かめに失敗した（{type(e).__name__}）", "Python が動くかを確かめる")
 
 
+def check_knowledge(r: Report, root: Path, paths: list[str]) -> None:
+    """knowledge/ の中身（置くだけで参照できる）の点検。"""
+    folder = root / "knowledge"
+    if not folder.is_dir():
+        r.warning("knowledge/ フォルダがない", "作業台の直下に knowledge という名前のフォルダを作る")
+        return
+    ig = root / ".ignore"
+    if SEARCH_LINE not in (ig.read_text(encoding="utf-8").splitlines() if ig.exists() else []):
+        r.bad("knowledge/ の中身が Claude の検索から外れる（.ignore の設定がない）", f"作業台の直下の .ignore に {SEARCH_LINE} の行を足す")
+    entries = [p for p in sorted(folder.iterdir())
+               if not p.name.startswith(".") and not (p.name == "README.md" and p.is_file())]
+    if entries:
+        r.ok(f"knowledge/ に {len(entries)} 件（置くだけで参照できる）")
+    elif not paths:
+        r.warning("この環境にナレッジがまだない", "knowledge/ に置くか、/add-knowledge で外のフォルダを登録する")
+    base = folder.resolve()
+    for p in entries:
+        if not p.is_symlink():
+            continue
+        if not p.exists():
+            r.warning(f"knowledge/{p.name} のリンク先がない", "リンクを作り直すか、消す")
+            continue
+        real = p.resolve()
+        if base != real and base not in real.parents and not any(same_place(root, str(p), d) for d in paths):
+            r.warning(f"knowledge/{p.name} は作業台の外の場所へのリンク（読めない・編集の確認が効かないことがある）",
+                      f"/add-knowledge で実体の場所を登録する: {real}")
+
+
 def check(root: Path) -> Report:
     r = Report()
+    root = root.resolve()
+
+    # 0. 置き場所（knowledge という名前のフォルダの中では、作業台のルールも読み込まれない）
+    move = "作業台のフォルダを、knowledge という名前のフォルダの外へ移すか、名前を変える"
+    if "knowledge" in root.parts:
+        r.bad("作業台が knowledge という名前のフォルダの中にある（作業台の CLAUDE.md が読み込まれない）", move)
+    elif any(p.casefold() == "knowledge" for p in root.parts):
+        r.warning("作業台が、大文字小文字だけ違う knowledge という名前のフォルダの中にある（作業台のルールが読み込まれないおそれ）", move)
 
     # 1. Python
     if sys.version_info >= (3, 8):
@@ -134,11 +181,17 @@ def check(root: Path) -> Report:
     if settings is not None:
         perms = perms_of(r, settings, ".claude/settings.json")
         shared_dirs = perms.get("additionalDirectories", [])
-        shared_guards = [x for x in perms.get("ask", []) if x.startswith("Edit(/")]
+        shared_guards = [x for x in perms.get("ask", []) if x.startswith(("Edit(//", "Edit(~"))]
         if shared_dirs or shared_guards:
             r.warning("共有の設定 .claude/settings.json に、環境ごとのナレッジの場所がある（クローン先では使えない）",
                       "`python3 tools/knowledge.py add` でこの環境に登録し直し、settings.json の additionalDirectories と "
                       "ask の Edit(//…) を消す")
+        if KNOWLEDGE_EDIT_RULE not in perms.get("ask", []):
+            r.bad("knowledge/ の中の編集前の確認がない", f'.claude/settings.json の ask に "{KNOWLEDGE_EDIT_RULE}" を足す')
+        excludes = settings.get("claudeMdExcludes", []) if isinstance(settings, dict) else []
+        if not isinstance(excludes, list) or [x for x in KNOWLEDGE_EXCLUDES if x not in excludes]:
+            r.bad("knowledge/ の中の CLAUDE.md を自動で読み込まない設定が足りない",
+                      ".claude/settings.json の claudeMdExcludes に次を足す: " + ", ".join(KNOWLEDGE_EXCLUDES))
         hooks = json.dumps(settings.get("hooks", {}) if isinstance(settings, dict) else {})
         for h in HOOK_FILES:
             if h not in hooks:
@@ -155,44 +208,45 @@ def check(root: Path) -> Report:
     # 4. この環境のナレッジ（正本と、そこから作る 2 つのファイル）
     reg = read_json(r, root / "knowledge.local.json", "knowledge.local.json", required=False)
     rows: list[dict] = []
-    if reg is None and not (root / "knowledge.local.json").exists():
-        r.warning("この環境にナレッジが 1 件も登録されていない", "/add-knowledge で追加する")
+    if reg is None:
+        pass  # ファイルがない（まだ登録していない）か、読めない（上で NG を出した）
     elif isinstance(reg, dict) and isinstance(reg.get("knowledge"), list):
         rows = [x for x in reg["knowledge"] if isinstance(x, dict) and isinstance(x.get("name"), str)
                 and isinstance(x.get("path"), str) and x["name"] and x["path"]]
         if len(rows) != len(reg["knowledge"]):
             r.bad("knowledge.local.json に、name か path がない（文字でない）項目がある", "/add-knowledge で登録し直す")
-        if not rows:
-            r.warning("この環境にナレッジが 1 件も登録されていない", "/add-knowledge で追加する")
-    elif reg is not None:
+    else:
         r.bad("knowledge.local.json の形が違う（knowledge の一覧がない）", "/add-knowledge で登録し直す")
 
     paths = [x["path"] for x in rows]
     for d in paths:
-        if Path(os.path.expanduser(d)).is_dir():
+        if Path(location(root, d)).is_dir():
             r.ok(f"ナレッジの場所がある: {d}")
         else:
             r.bad(f"ナレッジの場所が見つからない: {d}", "フォルダを移したなら /add-knowledge で新しい場所に差し替える")
     for i, d in enumerate(paths):
         for e in paths[:i]:
-            if same_place(d, e):
+            if same_place(root, d, e):
                 r.warning(f"同じ場所が 2 回以上登録されている: {e} と {d}", "/add-knowledge で片方を外す")
                 break
 
+    check_knowledge(r, root, paths)
+
+    external = [d for d in paths if not d.startswith("knowledge/")]  # 設定に足す必要があるのは、外の場所だけ
     local = read_json(r, root / ".claude" / "settings.local.json", ".claude/settings.local.json", required=False)
-    if rows and local is None and not (root / ".claude" / "settings.local.json").exists():
+    if external and local is None and not (root / ".claude" / "settings.local.json").exists():
         r.bad(".claude/settings.local.json がない（ナレッジを参照できない）", "`python3 tools/knowledge.py sync` を実行する")
     if local is not None:
         lp = perms_of(r, local, ".claude/settings.local.json")
         ldirs = lp.get("additionalDirectories", [])
         asks = lp.get("ask", [])
-        for d in paths:
+        for d in external:
             if d not in ldirs:
                 r.bad(f"ナレッジ {d} が settings.local.json に入っていない（参照できない）", "`python3 tools/knowledge.py sync` を実行する")
             if edit_guard(d) not in asks:
                 r.warning(f"ナレッジ {d} の編集前の確認が設定されていない", "`python3 tools/knowledge.py sync` を実行する")
         for d in ldirs:
-            if d in paths:
+            if d in external:
                 continue
             if edit_guard(d) in asks:  # このツールが足した形のまま、正本から消えている
                 r.warning(f"登録から外れたナレッジの場所が settings.local.json に残っている: {d}",
@@ -263,9 +317,12 @@ def check(root: Path) -> Report:
         r.ok(".gitignore で記録と環境ごとの設定を除外している")
     if (root / ".git").exists():
         try:
-            p = subprocess.run(["git", "-C", str(root), "ls-files", "kaizen", "*.local.*", ".claude/*.local.*"],
+            p = subprocess.run(["git", "-C", str(root), "-c", "core.quotepath=off", "ls-files",
+                                "kaizen", "knowledge", "*.local.*", ".claude/*.local.*"],
                                capture_output=True, text=True, timeout=20)
-            tracked = [x for x in p.stdout.splitlines() if x.endswith(".jsonl") or ".local." in x or "/snapshots/" in x]
+            tracked = [x for x in p.stdout.splitlines()
+                       if x.endswith(".jsonl") or ".local." in x or "/snapshots/" in x
+                       or (x.startswith("knowledge/") and x != "knowledge/README.md")]
             if tracked:
                 r.warning("git に入っている記録・環境ごとのファイル: " + ", ".join(tracked),
                           "`git rm --cached <ファイル>` で git の管理から外す（ファイルは残る）")

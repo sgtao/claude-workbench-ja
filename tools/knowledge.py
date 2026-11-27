@@ -1,7 +1,10 @@
 """ナレッジ（参照するフォルダ）の登録を直す。登録は環境（パソコン）ごとに持ち、git には入れない。
 
+knowledge/ の下に置いたものは、登録しなくても参照できる。登録は、用途を書きたいとき（knowledge/ の中）と、
+作業台の外のフォルダを参照したいときに使う。
+
 正本は knowledge.local.json。直すたびに、次の 2 つを正本から作り直す。
-  .claude/settings.local.json  … additionalDirectories と、編集前の確認（ask の Edit 規則）。ほかの設定は残す
+  .claude/settings.local.json  … 外のフォルダの additionalDirectories と、編集前の確認（ask の Edit 規則）。ほかの設定は残す
   REPOS.local.md               … CLAUDE.md が読み込む一覧
 
 使い方:
@@ -11,7 +14,8 @@
   python3 tools/knowledge.py update  --name <名前> [--purpose "<用途>"] [--first "<最初に読むファイル>"]
   python3 tools/knowledge.py remove  --name <名前>
   python3 tools/knowledge.py sync    （正本から 2 つのファイルを作り直す。クローンした直後にも使う）
-フォルダの場所は / か ~/ で始まる形で書く。登録には、書き方をそろえた実際の場所（絶対パス）が入る。
+フォルダの場所は / か ~/ か knowledge/ で始まる形で書く。登録には、書き方をそろえた実際の場所が入る
+（外のフォルダは絶対パス、knowledge/ の中は作業台からの相対）。
 """
 from __future__ import annotations
 
@@ -32,20 +36,30 @@ def fail(msg: str) -> None:
 
 
 def normalize(path: str) -> str:
-    """入力の場所を確かめ、書き方をそろえた絶対パスを返す（./ や ../ や ~ を解いた形）。"""
+    """入力の場所を確かめ、書き方をそろえて返す（./ や ../ や ~ を解いた形）。
+    knowledge/ の中は作業台からの相対（knowledge/…）、外のフォルダは絶対パス。"""
     path = path.strip().strip('"').strip("'")
-    if not os.path.isabs(os.path.expanduser(path)):
-        fail(f"場所は / か ~/ で始まる形で書いてください: {path}")
-    p = wb.expand(path)
+    given = path[2:] if path.startswith("./") else path
+    if not (os.path.isabs(os.path.expanduser(given)) or given.rstrip("/") == "knowledge"
+            or given.startswith(wb.KNOWLEDGE_PREFIX)):
+        fail(f"場所は / か ~/ か knowledge/ で始まる形で書いてください: {path}")
+    p = wb.expand(given)
+    if p.is_file():
+        fail(f"登録できるのはフォルダです（knowledge/ に置いたファイルは、登録しなくても参照できます）: {path}")
     if not p.is_dir():
         fail(f"フォルダが見つかりません: {path}")
-    real = wb.true_path(path)
+    real = wb.true_path(str(p))
     home = Path.home().resolve()
-    root = wb.ROOT.resolve()
+    root = wb.true_path(str(wb.ROOT))
+    inside = root / "knowledge"
     if real == home or real in home.parents:
         fail(f"広すぎる場所です（ホームのフォルダか、その上）。資料のフォルダそのものを指定してください: {path}")
+    if real == inside:
+        fail("knowledge/ 全体は登録できません。中のフォルダを指定してください（中に置いたものは、登録しなくても参照できます）")
+    if inside in real.parents:
+        return real.relative_to(root).as_posix()
     if real == root or root in real.parents or real in root.parents:
-        fail(f"作業台そのもの・その中・それを含む場所は登録できません: {path}")
+        fail(f"作業台そのもの・その中（knowledge/ の中を除く）・それを含む場所は登録できません: {path}")
     return str(real)
 
 
@@ -85,6 +99,11 @@ def main(argv=None) -> int:
         for r in rows:
             mark = "OK" if wb.expand(r["path"]).is_dir() else "見つからない"
             print(f"- {r['name']}: {r['path']}（{mark}）… {r['purpose']}")
+        extra = [e for e in wb.scan_knowledge() if wb.registered_row(e, rows) is None]
+        if extra:
+            print("knowledge/ に置かれていて、用途を登録していないもの（登録しなくても参照できます）:")
+            for e in extra:
+                print(f"- {e['rel']}{'/' if e['is_dir'] else ''}{'（リンク先がない）' if e['broken'] else ''}")
         return 0
 
     if a.action == "sync":
@@ -143,9 +162,12 @@ def main(argv=None) -> int:
     else:  # remove
         if a.name not in by_name:
             fail(f"「{a.name}」は登録されていません")
-        old_paths.append(by_name[a.name]["path"])
+        old = by_name[a.name]["path"]
+        old_paths.append(old)
         rows = [r for r in rows if r["name"] != a.name]
         msg = f"登録を外しました: {a.name}（フォルダ自体は消していません）"
+        if wb.is_internal(old) and wb.expand(old).is_dir():
+            msg += f"\n{old} は knowledge/ に残っている間、引き続き参照されます"
 
     sync(rows, old_paths)
     print(msg)

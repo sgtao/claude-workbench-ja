@@ -1,5 +1,10 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "claudeMdExcludes": [
+    "**/knowledge/**/CLAUDE.md",
+    "**/knowledge/**/CLAUDE.local.md",
+    "**/knowledge/**/.claude/**"
+  ],
   "permissions": {
     "allow": [
       "Bash(python3 tools/doctor.py *)",
@@ -7,6 +12,7 @@
       "Bash(python3 tools/test_workbench.py *)"
     ],
     "ask": [
+      "Edit(/knowledge/**)",
       "Bash(python3 tools/kaizen.py restore *)",
       "Bash(git commit *)",
       "Bash(git push *)",

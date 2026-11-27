@@ -13,8 +13,17 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1]
 # 写すときに除くもの：記録、控え、環境ごとの登録と設定、git の管理情報
-IGNORE = shutil.ignore_patterns("*.jsonl", "snapshots", "*.local.json", "*.local.md", ".git", "__pycache__", "*.tmp")
+_SKIP = shutil.ignore_patterns("*.jsonl", "snapshots", "*.local.json", "*.local.md", ".git", "__pycache__", "*.tmp")
+EXCLUDES = ["**/knowledge/**/CLAUDE.md", "**/knowledge/**/CLAUDE.local.md", "**/knowledge/**/.claude/**"]
+
+
+def IGNORE(directory: str, names: list) -> set:
+    skip = set(_SKIP(directory, names))
+    if Path(directory).resolve() == SRC / "knowledge":  # 利用者が knowledge/ に置いたものは写さない
+        skip |= {n for n in names if n != "README.md"}
+    return skip
 results: list[tuple[bool, str]] = []
+skipped: list[str] = []  # この環境では確かめられなかったこと
 
 
 def check(cond: bool, name: str) -> None:
@@ -69,13 +78,14 @@ def main() -> int:
         root = clone(tmp, "clone")
         shared = jload(root / ".claude/settings.json")
         check("additionalDirectories" not in shared["permissions"]
-              and not any(x.startswith("Edit(/") for x in shared["permissions"]["ask"]),
+              and not any(x.startswith(("Edit(//", "Edit(~")) for x in shared["permissions"]["ask"]),
               "共有の設定に、環境ごとのナレッジの場所が入っていない")
         out = run(root, ".claude/hooks/session_start.py").stdout
-        check("登録されたナレッジはない" in out and (root / "REPOS.local.md").exists(),
+        check("ナレッジはまだない" in out and (root / "REPOS.local.md").exists(),
               "クローン直後の起動フックが 0 件を伝え、REPOS.local.md を作る")
         r = run(root, "tools/doctor.py")
-        check(r.returncode == 0, f"クローン直後でも doctor が NG なし（{r.stdout.strip().splitlines()[-1]}）")
+        check(r.returncode == 0 and "結果: NG 0 件、注意 1 件" in r.stdout and "ナレッジがまだない" in r.stdout,
+              f"クローン直後の doctor は、README の説明どおり「ナレッジがまだない」の注意 1 件だけ（{r.stdout.strip().splitlines()[-1]}）")
         if shutil.which("git"):
             subprocess.run(["git", "init", "-q", str(root)], capture_output=True)
             names = ["kaizen/inbox.jsonl", "kaizen/archive.jsonl", "kaizen/sessions.jsonl", "kaizen/snapshots/x/CLAUDE.md",
@@ -85,6 +95,134 @@ def main() -> int:
             p = subprocess.run(["git", "-C", str(root), "check-ignore", "kaizen/CHANGELOG.md", "CLAUDE.md"],
                                capture_output=True, text=True)
             check(p.stdout.strip() == "", "共有のルールと CHANGELOG.md は git に入る")
+            (root / "knowledge/repo-x").mkdir()
+            subprocess.run(["git", "init", "-q", str(root / "knowledge/repo-x")], capture_output=True)
+            (root / "knowledge/repo-x/doc.md").write_text("x\n", encoding="utf-8")
+            (root / "knowledge/memo.pdf").write_text("x\n", encoding="utf-8")
+            p = subprocess.run(["git", "-C", str(root), "add", "-A", "-n"], capture_output=True, text=True)
+            check("knowledge/README.md" in p.stdout and "repo-x" not in p.stdout and "memo.pdf" not in p.stdout,
+                  "knowledge/ の中身（クローンしたリポジトリやファイル）は git に入らず、説明の README だけが入る")
+            subprocess.run(["git", "-C", str(root), "add", "-f", "knowledge/memo.pdf"], capture_output=True)
+            d = run(root, "tools/doctor.py")
+            check("knowledge/memo.pdf" in d.stdout and "git に入っている" in d.stdout, "knowledge/ の中身が git に入ると、doctor が注意する")
+
+        # --- knowledge/ に置くだけのナレッジ ---
+        root = clone(tmp, "kn")
+        hook = ".claude/hooks/session_start.py"
+        check((root / "knowledge/README.md").is_file(), "knowledge/ の説明が、クローンしても届く形で用意されている")
+        s = jload(root / ".claude/settings.json")
+        check("Edit(/knowledge/**)" in s["permissions"]["ask"], "knowledge/ の中の編集前の確認が、共有の設定にある")
+        check(all(x in s.get("claudeMdExcludes", []) for x in EXCLUDES), "knowledge/ の中の CLAUDE.md を自動で読み込まない設定がある")
+        repo = make_knowledge(root / "knowledge" / "repo-a")
+        (root / "knowledge/memo.md").write_text("メモ\n", encoding="utf-8")
+        (root / "knowledge/.DS_Store").write_text("x", encoding="utf-8")
+        out = run(root, hook).stdout
+        check("knowledge/repo-a/" in out and "knowledge/memo.md" in out and "demo" in out and "ナレッジはまだない" not in out,
+              "登録しなくても、起動フックが knowledge/ のフォルダ・ファイル・スキルを伝える")
+        check(".DS_Store" not in out and "knowledge/README.md" not in out, "隠しファイルと説明の README は一覧に出さない")
+        check("!knowledge/*" in (root / ".ignore").read_text(encoding="utf-8").splitlines(), "knowledge/ の中身を検索の対象にする .ignore がある")
+        if not (shutil.which("rg") and shutil.which("git")):
+            skipped.append("ripgrep（rg）がないため、検索で実際に見つかるかの確認は省略した（.ignore の行だけを確認）")
+        else:
+            subprocess.run(["git", "init", "-q", str(root)], capture_output=True)
+            p = subprocess.run(["rg", "-l", "--no-messages", "demo|メモ", "."], cwd=root, capture_output=True, text=True)
+            check("knowledge/memo.md" in p.stdout and "knowledge/repo-a/" in p.stdout, "ripgrep の検索で、knowledge/ の中身が見つかる")
+        d = run(root, "tools/doctor.py")
+        check(d.returncode == 0 and "注意" not in d.stdout.split("結果:")[0], "knowledge/ に置いただけで、doctor は NG・注意なし")
+
+        r = run(root, "tools/knowledge.py", "add", "--name", "repo-a", "--path", "knowledge/repo-a", "--purpose", "中のリポジトリ")
+        reg = jload(root / "knowledge.local.json")["knowledge"] if r.returncode == 0 else [{}]
+        local = jload(root / ".claude/settings.local.json") if r.returncode == 0 else {"permissions": {}}
+        check(r.returncode == 0 and reg[0].get("path") == "knowledge/repo-a"
+              and local["permissions"].get("additionalDirectories") == [] and local["permissions"].get("ask") == [],
+              "knowledge/ の中の登録は相対の場所で保存し、環境の設定には何も足さない")
+        out = run(root, hook).stdout
+        check(out.count("knowledge/repo-a") == 1 and "中のリポジトリ" in out, "登録した用途が、一覧に 1 回だけ出る")
+        repo_b = make_knowledge(root / "knowledge" / "repo-b")
+        r = run(root, "tools/knowledge.py", "add", "--name", "repo-b", "--path", str(repo_b), "--purpose", "絶対パスで指定")
+        paths = [x["path"] for x in jload(root / "knowledge.local.json")["knowledge"]]
+        check(r.returncode == 0 and paths == ["knowledge/repo-a", "knowledge/repo-b"], "絶対パスで指定しても、knowledge/ の中なら相対で保存する")
+        r = run(root, "tools/knowledge.py", "add", "--name", "dup", "--path", "./knowledge/repo-a")
+        check(r.returncode != 0 and "登録されています" in r.stderr, "knowledge/ の中の同じ場所は、2 回登録できない")
+        for label, path in [("knowledge フォルダ全体", "knowledge"), ("knowledge フォルダ全体（絶対パス）", str(root / "knowledge")),
+                            ("knowledge の外へ抜ける書き方", "knowledge/../notes"), ("knowledge の中のファイル", "knowledge/memo.md")]:
+            r = run(root, "tools/knowledge.py", "add", "--name", "x", "--path", path)
+            check(r.returncode != 0 and r.stderr.startswith("NG:"), f"{label}は登録できない")
+        d = run(root, "tools/doctor.py")
+        check(d.returncode == 0 and "注意" not in d.stdout.split("結果:")[0], "中の登録の後も、doctor は NG・注意なし")
+        moved = tmp / "kn-moved" / "wb2"
+        shutil.copytree(root, moved, symlinks=True)
+        d = run(moved, "tools/doctor.py")
+        listed = run(moved, "tools/knowledge.py", "list").stdout
+        check(d.returncode == 0 and "knowledge/repo-a（OK）" in listed, "作業台のフォルダを移しても、knowledge/ の登録はそのまま使える")
+        r = run(root, "tools/knowledge.py", "remove", "--name", "repo-a")
+        out = run(root, hook).stdout
+        check(r.returncode == 0 and repo.is_dir() and "knowledge/repo-a/" in out and "引き続き参照" in r.stdout,
+              "中の登録を外しても、knowledge/ に残っている間は一覧に出る（そう知らせる）")
+        listed = run(root, "tools/knowledge.py", "list").stdout
+        check("knowledge/repo-a" in listed and "knowledge/memo.md" in listed, "list は、knowledge/ の未登録のものも示す")
+        shutil.rmtree(repo_b)
+        out = run(root, hook).stdout
+        d = run(root, "tools/doctor.py")
+        check("knowledge/repo-b が見つからない" in out and d.returncode == 1, "登録した中のフォルダが消えると、起動フックと doctor が知らせる")
+        run(root, "tools/knowledge.py", "remove", "--name", "repo-b")
+
+        ext = make_knowledge(tmp / "kn" / "ext")
+        reg = {"knowledge": [{"name": "hand", "path": str(repo), "purpose": "手で書いた", "first": ""}]}
+        (root / "knowledge.local.json").write_text(json.dumps(reg), encoding="utf-8")
+        r = run(root, "tools/knowledge.py", "sync")
+        r2 = run(root, "tools/knowledge.py", "add", "--name", "ext", "--path", str(ext), "--purpose", "外")
+        local = jload(root / ".claude/settings.local.json")
+        check(r.returncode == 0 and r2.returncode == 0 and jload(root / "knowledge.local.json")["knowledge"][0]["path"] == "knowledge/repo-a"
+              and local["permissions"]["additionalDirectories"] == [str(ext)] and local["permissions"]["ask"] == [f"Edit(/{ext}/**)"],
+              "中と外を混ぜて登録でき、環境の設定には外の場所だけが入る")
+        run(root, "tools/knowledge.py", "remove", "--name", "ext")
+
+        (root / "knowledge/link-out").symlink_to(ext)
+        (root / "knowledge/dead").symlink_to(tmp / "kn" / "nothing")
+        out = run(root, hook).stdout
+        d = run(root, "tools/doctor.py")
+        check("link-out" in out and "外の場所へのリンク" in out and "リンク先がない" in out, "起動フックが、外へのリンクと切れたリンクを知らせる")
+        check(d.returncode == 0 and "knowledge/link-out" in d.stdout and "knowledge/dead" in d.stdout
+              and "注意" in d.stdout, "doctor が、外へのリンクと切れたリンクに注意する")
+        (root / "knowledge/dead").unlink()
+        run(root, "tools/knowledge.py", "add", "--name", "ext", "--path", "knowledge/link-out", "--purpose", "リンク先")
+        d = run(root, "tools/doctor.py")
+        out = run(root, hook).stdout
+        check(jload(root / "knowledge.local.json")["knowledge"][-1]["path"] == str(ext) and "knowledge/link-out" not in
+              "".join(l for l in d.stdout.splitlines() if l.startswith("注意")) and "外の場所へのリンク" not in out,
+              "外へのリンクは、実体の場所で登録でき、登録後は注意が消える")
+
+        (root / "knowledge/same").symlink_to(repo)
+        r = run(root, "tools/knowledge.py", "update", "--name", "hand", "--purpose", "一度だけの用途")
+        out = run(root, hook).stdout
+        check(r.returncode == 0 and out.count("一度だけの用途") == 1 and "knowledge/same/: knowledge/ の中の別の場所（knowledge/repo-a）へのリンク" in out,
+              "中へのリンクがあっても、登録した用途は 1 回だけ出る")
+        (root / "knowledge/same").unlink()
+
+        original_settings = (root / ".claude/settings.json").read_text(encoding="utf-8")
+        for label, edit, expect in [
+                ("編集前の確認", lambda s: s["permissions"]["ask"].remove("Edit(/knowledge/**)"), "knowledge/ の中の編集前の確認がない"),
+                ("自動読み込みの停止", lambda s: s.__setitem__("claudeMdExcludes", s["claudeMdExcludes"][1:]), "CLAUDE.md を自動で読み込まない設定")]:
+            s = json.loads(original_settings)
+            edit(s)
+            (root / ".claude/settings.json").write_text(json.dumps(s, ensure_ascii=False), encoding="utf-8")
+            d = run(root, "tools/doctor.py")
+            check(d.returncode == 1 and expect in d.stdout, f"knowledge/ の保護（{label}）が消えると、doctor が NG を出す")
+        (root / ".claude/settings.json").write_text(original_settings, encoding="utf-8")
+        (root / ".ignore").write_text("# empty\n", encoding="utf-8")
+        d = run(root, "tools/doctor.py")
+        check(d.returncode == 1 and ".ignore の設定がない" in d.stdout, "検索の対象にする設定が消えると、doctor が NG を出す")
+
+        nested = tmp / "knowledge" / "wb"
+        shutil.copytree(SRC, nested, ignore=IGNORE)
+        d = run(nested, "tools/doctor.py")
+        check(d.returncode == 1 and "knowledge という名前のフォルダの中" in d.stdout,
+              "作業台が knowledge という名前のフォルダの中にあると、doctor が NG を出す")
+        upper_dir = tmp / "kn-case" / "Knowledge" / "wb"
+        shutil.copytree(SRC, upper_dir, ignore=IGNORE)
+        d = run(upper_dir, "tools/doctor.py")
+        check(d.returncode == 0 and "大文字小文字だけ違う" in d.stdout, "大文字の Knowledge の中にあると、doctor が注意する")
 
         # --- 正常な場合 ---
         root, kn = fresh(tmp, "ok")
@@ -95,7 +233,8 @@ def main() -> int:
         local = jload(root / ".claude/settings.local.json")
         check(f"Edit(/{kn}/**)" in local["permissions"]["ask"] and local["permissions"]["additionalDirectories"] == [str(kn)],
               "add で、この環境の設定に場所と編集前の確認（ask）が入る")
-        check("Edit(" not in (root / ".claude/settings.json").read_text(encoding="utf-8"), "add は共有の設定を変えない")
+        check((root / ".claude/settings.json").read_text(encoding="utf-8") == (SRC / ".claude/settings.json").read_text(encoding="utf-8"),
+              "add は共有の設定を変えない")
         p = subprocess.run([sys.executable, "-c",
                             "import sys; sys.path.insert(0,'tools'); import wb_common, doctor; "
                             "print(all(wb_common.edit_guard(x)==doctor.edit_guard(x) for x in ['/a/b','~/c']))"],
@@ -331,7 +470,7 @@ def main() -> int:
         broken("b7", lambda r, k: edit_common(r, "FEEDBACK_EXCLUDES = [", "FEEDBACK_EXCLUDES = 未定義 + ["), "共通部品が読み込み時に失敗する")
         broken("b8", lambda r, k: (r / ".claude/settings.local.json").unlink(), "この環境の設定がない")
         out = broken("b9", lambda r, k: (r / "knowledge.local.json").write_text("{", encoding="utf-8"), "登録のファイルが壊れている")
-        check("読めない" in out and "登録されたナレッジはない" not in out, "登録が壊れたとき、起動フックは食い違う 2 つの知らせを出さない")
+        check("読めない" in out and "ナレッジはまだない" not in out, "登録が壊れたとき、起動フックは食い違う 2 つの知らせを出さない")
         out = broken("b11", lambda r, k: (r / "knowledge.local.json").write_text('{"knowledge": [{"name": "a", "path": 5}]}', encoding="utf-8"),
                      "登録の場所が文字でない")
         check("読めない" in out, "登録の形が崩れたとき、起動フックは「読めない」と伝える")
@@ -346,7 +485,9 @@ def main() -> int:
     ok = sum(1 for c, _ in results if c)
     for c, name in results:
         print(("PASS " if c else "FAIL ") + name)
-    print(f"\n{ok}/{len(results)} 合格")
+    for s in skipped:
+        print("SKIP " + s)
+    print(f"\n{ok}/{len(results)} 合格" + (f"（省略 {len(skipped)} 件）" if skipped else ""))
     return 0 if ok == len(results) else 1
 
 

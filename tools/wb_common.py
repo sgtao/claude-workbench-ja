@@ -1,8 +1,13 @@
 """作業台の共通処理。フック・点検・改善のスクリプトから使う。標準ライブラリだけで動く。
 
-ナレッジの登録は、環境（パソコン）ごとに持つ。git には入れない。
+ナレッジの置き場所は 2 つ。
+  knowledge/ の下  … 置くだけで参照できる（git には入らない）。用途を書きたいときだけ登録する
+  外のフォルダ     … 登録すると参照できる
+
+登録は、環境（パソコン）ごとに持つ。git には入れない。
   knowledge.local.json         … 登録の正本（名前・場所・用途・最初に読むファイル）
-  .claude/settings.local.json  … 正本から作る。参照フォルダの追加と、編集前の確認
+  .claude/settings.local.json  … 正本から作る。外のフォルダの追加と、編集前の確認
+                                 （knowledge/ の中の編集前の確認は、共有の settings.json にある）
   REPOS.local.md               … 正本から作る。CLAUDE.md が読み込む一覧
 """
 from __future__ import annotations
@@ -19,6 +24,8 @@ SETTINGS = ROOT / ".claude" / "settings.json"              # 共有の設定（g
 LOCAL_SETTINGS = ROOT / ".claude" / "settings.local.json"  # この環境だけの設定
 REGISTRY = ROOT / "knowledge.local.json"
 REPOS_MD = ROOT / "REPOS.local.md"
+KNOWLEDGE_DIR = ROOT / "knowledge"   # 置くだけで参照できるナレッジの置き場
+KNOWLEDGE_PREFIX = "knowledge/"      # 中の登録は、作業台からの相対の場所で持つ
 KAIZEN = ROOT / "kaizen"
 INBOX = KAIZEN / "inbox.jsonl"
 ARCHIVE = KAIZEN / "archive.jsonl"
@@ -70,7 +77,14 @@ def write_text(path: Path, text: str) -> None:
 
 
 def expand(p: str) -> Path:
-    return Path(os.path.expanduser(p))
+    """登録の場所を、実際のパスにする。相対の場所（knowledge/…）は、作業台からの相対。"""
+    path = Path(os.path.expanduser(p))
+    return path if path.is_absolute() else ROOT / path
+
+
+def is_internal(path: str) -> bool:
+    """knowledge/ の中の登録か（作業台の中なので、参照フォルダの追加も個別の確認も要らない）。"""
+    return path.startswith(KNOWLEDGE_PREFIX)
 
 
 def edit_guard(path: str) -> str:
@@ -143,6 +157,33 @@ def save_registry(rows: list[dict], path: Path = REGISTRY) -> None:
     write_json(path, {"knowledge": rows})
 
 
+def scan_knowledge(folder: Path = KNOWLEDGE_DIR) -> list[dict]:
+    """knowledge/ の直下に置かれたもの。隠しファイルと、説明の README.md は除く。"""
+    if not folder.is_dir():
+        return []
+    out = []
+    for p in sorted(folder.iterdir(), key=lambda x: x.name.casefold()):
+        if p.name.startswith(".") or (p.name == "README.md" and p.is_file()):
+            continue
+        link = p.is_symlink()
+        real, base = p.resolve(), folder.resolve()
+        outside = link and p.exists() and base != real and base not in real.parents
+        out.append({"rel": KNOWLEDGE_PREFIX + p.name, "path": p, "is_dir": p.is_dir(),
+                    "broken": link and not p.exists(), "outside": outside,
+                    "inner_link": link and p.exists() and not outside,
+                    "target": KNOWLEDGE_PREFIX + real.relative_to(base).as_posix()
+                    if link and base in real.parents else ""})
+    return out
+
+
+def registered_row(entry: dict, rows: list[dict]) -> dict | None:
+    """knowledge/ に置かれたものに対応する登録（なければ None）。リンクは、リンク先の登録でもよい。"""
+    for r in rows:
+        if r["path"] == entry["rel"] or (not entry["broken"] and same_place(str(entry["path"]), r["path"])):
+            return r
+    return None
+
+
 def md_cell(s: str) -> str:
     """表のマスに入れる文。| と改行で表が崩れないようにする（ほかの空白は変えない）。"""
     return re.sub(r"[\r\n]+", " ", s).replace("|", "\\|").strip()
@@ -151,9 +192,10 @@ def md_cell(s: str) -> str:
 def render_repos(rows: list[dict]) -> str:
     head = ("# ナレッジの一覧（この環境）\n\n"
             "このファイルは `knowledge.local.json` から自動で作られる。手で直さない（次の更新で消える）。\n"
-            "追加・差し替え・削除・用途の修正は `/add-knowledge` で行う。git には入らない。\n\n")
+            "追加・差し替え・削除・用途の修正は `/add-knowledge` で行う。git には入らない。\n"
+            "`knowledge/` に置いたものは、登録しなくても参照できる（一覧は会話の開始時の知らせに出る）。\n\n")
     if not rows:
-        return head + "登録されたナレッジはない。`/add-knowledge` で追加できる。\n"
+        return head + "登録されたナレッジはない。`knowledge/` に置くか、`/add-knowledge` で外のフォルダを登録できる。\n"
     body = "| 名前 | 場所 | 用途 | 最初に読むファイル |\n|---|---|---|---|\n"
     body += "".join(f"| {md_cell(r['name'])} | {md_cell(r['path'])} | {md_cell(r['purpose'])} | {md_cell(r['first'])} |\n"
                     for r in rows)
@@ -165,6 +207,7 @@ def apply_to_settings(local: dict, rows: list[dict], old_paths: list[str] = ()) 
     old_paths は、外した・差し替えた前の場所。その場所の項目を取り除く。"""
     perms = local.setdefault("permissions", {})
     dirs0, asks0 = perms.get("additionalDirectories", []), perms.get("ask", [])
+    rows = [r for r in rows if not is_internal(r["path"])]  # knowledge/ の中は、設定に足さない
     keep = {r["path"] for r in rows}
     # 場所と編集前の確認の両方がある項目は、このツールが足したもの。正本から消えていれば外す
     stale = [d for d in dirs0 if d not in keep and edit_guard(d) in asks0]
